@@ -1,130 +1,154 @@
-# pip install cairocffi pycairo
-# brew install cairo  && brew install pango or sudo apt-get install libcairo2 libcairo2-dev
+from __future__ import annotations
 
-import os
-import random
+import base64
+import re
+import secrets
 import string
-from pprint import pprint
+from io import BytesIO
+from pathlib import Path
+from xml.sax.saxutils import escape
 
 import cairosvg
 from eth_account import Account
 from qrcode.main import QRCode
-from web3 import Web3
-import base64
-from io import BytesIO
 
 
-def replace_content_in_file(file_path, replacements):
-    with open(file_path, 'r') as file:
-        content = file.read()
+# A5 landscape, in PDF points (1 point = 1/72 inch).
+A5_WIDTH_PT = 595.276
+A5_HEIGHT_PT = 419.528
 
-    for key, value in replacements.items():
-        content = content.replace(key, value)
-
-    return content
+TEMPLATE_PATH = Path("template.svg")
+OUTPUT_DIR = Path(".")
 
 
-def text_to_qr_base64(text):
-    qr = QRCode(version=1, box_size=10, border=1)
+def generate_security_suffix(length: int = 32) -> str:
+    """Generate a high-entropy BIP39 passphrase component."""
+    if length < 16:
+        raise ValueError("Passphrase length must be at least 16 characters.")
+
+    alphabet = string.ascii_letters + string.digits
+    return "".join(secrets.choice(alphabet) for _ in range(length))
+
+
+def text_to_qr_base64(text: str) -> str:
+    """Encode text as a PNG QR code and return its Base64 representation."""
+    qr = QRCode(box_size=8, border=2)
     qr.add_data(text)
     qr.make(fit=True)
-    img = qr.make_image(fill_color="black", back_color="white")
 
-    buffered = BytesIO()
-    img.save(buffered)
-    img_str = base64.b64encode(buffered.getvalue()).decode()
-    return img_str
-
-
-def render_pdf(template_file_path, svg_file_path, pdf_file_path, replacements):
-    modified_content = replace_content_in_file(template_file_path, replacements)
-
-    with open(svg_file_path, 'w') as file:
-        file.write(modified_content)
-
-    # Export to A5 PDF (210mm x 148mm landscape) by setting A5 size in points (72 DPI units)
-    a5_width_pt = 595  # 210mm in points at 72 DPI
-    a5_height_pt = 420  # 148mm in points at 72 DPI
-    cairosvg.svg2pdf(url=svg_file_path, write_to=pdf_file_path, unsafe=True, output_width=a5_width_pt, output_height=a5_height_pt)
+    image = qr.make_image(fill_color="black", back_color="white")
+    buffer = BytesIO()
+    image.save(buffer, format="PNG")
+    return base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
-def generate_security_suffix(length=12):
-    characters = string.ascii_letters + string.digits
-    return ''.join(random.choice(characters) for _ in range(length))
+def safe_filename(value: str, fallback: str = "wallet") -> str:
+    """Create a filesystem-safe filename from a user-provided note."""
+    filename = re.sub(r"[^a-zA-Z0-9_-]+", "_", value.strip().lower())
+    filename = filename.strip("_-")
+    return filename or fallback
 
-def main(note: str, use_passphrase: bool):
-    # Create a Web3 instance
-    web3 = Web3()
-    web3.eth.account.enable_unaudited_hdwallet_features()
 
-    security_suffix = ''
-    if use_passphrase:
-        security_suffix = generate_security_suffix(3)
-
-    # Create an account with a mnemonic
-    account, mnemonic = Account.create_with_mnemonic(passphrase=security_suffix,num_words=24)
-
-    qr_code_base64 = text_to_qr_base64(mnemonic)
-
-    print(f"***  Private key  {account.key.hex()}")
-
-    # Define file paths
-    template_file_path = 'template.svg'
-    svg_file_path = './file.svg'
-
-    name = note.replace(' ', '_').lower().replace('!', '').replace('?', '').replace(',', '').replace('.', '')
-    pdf_file_path = f"./{name}.pdf"
-    blank_password_pdf_file_path = f"./{name}_wallet.pdf"
-
+def build_replacements(note: str, address: str, mnemonic: str,
+                       qr_base64: str, passphrase: str) -> dict[str, str]:
     words = mnemonic.split()
+    if len(words) != 24:
+        raise ValueError(f"Expected a 24-word mnemonic, received {len(words)} words.")
 
     replacements = {
-        '##NOTE_BOX': note,
-        '##ADDRESS_BOX': account.address,
-        '#T1#' : words[0],
-        '#T2#' : words[1],
-        '#T3#' : words[2],
-        '#T4#' : words[3],
-        '#T5#' : words[4],
-        '#T6#' : words[5],
-        '#T7#' : words[6],
-        '#T8#' : words[7],
-        '#T9#' : words[8],
-        '#T10#' : words[9],
-        '#T11#' : words[10],
-        '#T12#' : words[11],
-        '#T13#' : words[12],
-        '#T14#' : words[13],
-        '#T15#' : words[14],
-        '#T16#' : words[15],
-        '#T17#' : words[16],
-        '#T18#' : words[17],
-        '#T19#' : words[18],
-        '#T20#' : words[19],
-        '#T21#' : words[20],
-        '#T22#' : words[21],
-        '#T23#' : words[22],
-        '#T24#' : words[23],
-        '#qr_code_base64#' :qr_code_base64,
-        '#PASSWORD#': security_suffix
+        "##NOTE_BOX": note,
+        "##ADDRESS_BOX": address,
+        "#qr_code_base64#": qr_base64,
+        "#PASSWORD#": passphrase,
     }
-
-    render_pdf(template_file_path, svg_file_path, pdf_file_path, replacements)
-
-    blank_password_replacements = replacements.copy()
-    blank_password_replacements['#PASSWORD#'] = ''
-    render_pdf(template_file_path, svg_file_path, blank_password_pdf_file_path, blank_password_replacements)
-
-    os.remove(svg_file_path)
-    pprint(f"Passphrase: {security_suffix}")
+    replacements.update({
+        f"#T{i}#": word for i, word in enumerate(words, start=1)
+    })
+    return replacements
 
 
-if __name__ == '__main__':
-    note = input("Enter the note: ")
-    passphrase_input = input("Use BIP39 Passphrase? (Y/n): ").strip().lower()
-    if not passphrase_input:
-        passphrase_input = 'yes'
-    use_passphrase = (passphrase_input == 'yes') or (passphrase_input == 'y')
+def render_pdf(template_path: Path, output_path: Path,
+               replacements: dict[str, str]) -> None:
+    """Render the SVG template directly to PDF without creating a temporary SVG."""
+    if not template_path.is_file():
+        raise FileNotFoundError(f"SVG template not found: {template_path}")
+
+    svg = template_path.read_text(encoding="utf-8")
+
+    for marker, value in replacements.items():
+        # Escape inserted values so user input cannot break the SVG/XML markup.
+        svg = svg.replace(marker, escape(value, {'"': "&quot;", "'": "&apos;"}))
+
+    pdf_bytes = cairosvg.svg2pdf(
+        bytestring=svg.encode("utf-8"),
+        output_width=A5_WIDTH_PT,
+        output_height=A5_HEIGHT_PT,
+    )
+
+    output_path.write_bytes(pdf_bytes)
+
+    # These PDFs contain wallet recovery material; restrict local permissions.
+    try:
+        output_path.chmod(0o600)
+    except OSError:
+        pass
 
 
-    main(note, use_passphrase)
+def main(note: str, use_passphrase: bool) -> None:
+    note = note.strip()
+    if not note:
+        raise ValueError("The note cannot be empty.")
+
+    # Required by eth-account for mnemonic-based account generation.
+    Account.enable_unaudited_hdwallet_features()
+
+    passphrase = generate_security_suffix() if use_passphrase else ""
+
+    account, mnemonic = Account.create_with_mnemonic(
+        passphrase=passphrase,
+        num_words=24,
+    )
+
+    qr_base64 = text_to_qr_base64(mnemonic)
+    replacements = build_replacements(
+        note=note,
+        address=account.address,
+        mnemonic=mnemonic,
+        qr_base64=qr_base64,
+        passphrase=passphrase,
+    )
+
+    filename = safe_filename(note)
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+    full_backup = OUTPUT_DIR / f"{filename}.pdf"
+    render_pdf(TEMPLATE_PATH, full_backup, replacements)
+
+    # This second PDF deliberately omits the BIP39 passphrase.
+    # If a passphrase was used, this is NOT sufficient to restore the same wallet.
+    mnemonic_only_backup = OUTPUT_DIR / f"{filename}_mnemonic_only.pdf"
+    mnemonic_only_replacements = {**replacements, "#PASSWORD#": ""}
+    render_pdf(TEMPLATE_PATH, mnemonic_only_backup, mnemonic_only_replacements)
+
+    print(f"Wallet address: {account.address}")
+    print(f"Full backup PDF: {full_backup}")
+    print(f"Mnemonic-only PDF: {mnemonic_only_backup}")
+
+    # Do not print the private key or mnemonic to the terminal.
+    # The full backup contains the recovery material. Store it offline securely.
+    if use_passphrase:
+        print(
+            "IMPORTANT: The mnemonic-only PDF cannot restore this same wallet "
+            "without the BIP39 passphrase."
+        )
+
+
+if __name__ == "__main__":
+    note = input("Enter the note: ").strip()
+    passphrase_input = input("Use BIP39 passphrase? (Y/n): ").strip().lower()
+    use_passphrase = passphrase_input in ("", "y", "yes")
+
+    try:
+        main(note, use_passphrase)
+    except (ValueError, FileNotFoundError) as exc:
+        raise SystemExit(f"Error: {exc}") from exc
