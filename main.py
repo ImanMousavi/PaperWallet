@@ -49,6 +49,27 @@ def safe_filename(value: str, fallback: str = "wallet") -> str:
     return filename or fallback
 
 
+def format_address_lines(address: str) -> tuple[str, str]:
+    """Split a checksum address into two short lines of 4-character groups."""
+    body = address.removeprefix("0x")
+    groups = [body[index:index + 4] for index in range(0, len(body), 4)]
+    if groups:
+        groups[0] = f"0x{groups[0]}"
+    return " ".join(groups[:5]), " ".join(groups[5:10])
+
+
+def format_passphrase_lines(passphrase: str) -> tuple[str, str]:
+    """Split a passphrase into two lines of 4-character groups."""
+    if not passphrase:
+        return "", ""
+
+    groups = [
+        passphrase[index:index + 4]
+        for index in range(0, len(passphrase), 4)
+    ]
+    return " ".join(groups[:4]), " ".join(groups[4:8])
+
+
 def build_replacements(
     note: str,
     address: str,
@@ -63,12 +84,16 @@ def build_replacements(
             f"Expected a 24-word mnemonic, received {len(words)} words."
         )
 
+    address_line_1, address_line_2 = format_address_lines(address)
+    passphrase_line_1, passphrase_line_2 = format_passphrase_lines(passphrase)
     replacements = {
         "##NOTE_BOX": note,
-        "##ADDRESS_BOX": address,
+        "#ADDR1#": address_line_1,
+        "#ADDR2#": address_line_2,
         "#PRIVATE_KEY#": private_key,
         "#qr_code_base64#": qr_base64,
-        "#PASSWORD#": passphrase,
+        "#PASS1#": passphrase_line_1,
+        "#PASS2#": passphrase_line_2,
     }
     replacements.update({
         f"#T{i}#": word for i, word in enumerate(words, start=1)
@@ -147,7 +172,8 @@ def main(note: str, use_passphrase: bool) -> None:
     mnemonic_only_backup = OUTPUT_DIR / f"{filename}_mnemonic_only.pdf"
     mnemonic_only_replacements = {
         **replacements,
-        "#PASSWORD#": "",
+        "#PASS1#": "",
+        "#PASS2#": "",
     }
     render_pdf(TEMPLATE_PATH, mnemonic_only_backup, mnemonic_only_replacements)
 
