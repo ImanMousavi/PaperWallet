@@ -22,7 +22,7 @@ OUTPUT_DIR = Path(".")
 
 
 def generate_security_suffix(length: int = 32) -> str:
-    """Generate a high-entropy BIP39 passphrase component."""
+    """Generate a high-entropy BIP39 passphrase."""
     if length < 16:
         raise ValueError("Passphrase length must be at least 16 characters.")
 
@@ -49,15 +49,24 @@ def safe_filename(value: str, fallback: str = "wallet") -> str:
     return filename or fallback
 
 
-def build_replacements(note: str, address: str, mnemonic: str,
-                       qr_base64: str, passphrase: str) -> dict[str, str]:
+def build_replacements(
+    note: str,
+    address: str,
+    private_key: str,
+    mnemonic: str,
+    qr_base64: str,
+    passphrase: str,
+) -> dict[str, str]:
     words = mnemonic.split()
     if len(words) != 24:
-        raise ValueError(f"Expected a 24-word mnemonic, received {len(words)} words.")
+        raise ValueError(
+            f"Expected a 24-word mnemonic, received {len(words)} words."
+        )
 
     replacements = {
         "##NOTE_BOX": note,
         "##ADDRESS_BOX": address,
+        "#PRIVATE_KEY#": private_key,
         "#qr_code_base64#": qr_base64,
         "#PASSWORD#": passphrase,
     }
@@ -67,17 +76,23 @@ def build_replacements(note: str, address: str, mnemonic: str,
     return replacements
 
 
-def render_pdf(template_path: Path, output_path: Path,
-               replacements: dict[str, str]) -> None:
-    """Render the SVG template directly to PDF without creating a temporary SVG."""
+def render_pdf(
+    template_path: Path,
+    output_path: Path,
+    replacements: dict[str, str],
+) -> None:
+    """Render the SVG template directly to PDF without a temporary SVG file."""
     if not template_path.is_file():
         raise FileNotFoundError(f"SVG template not found: {template_path}")
 
     svg = template_path.read_text(encoding="utf-8")
 
     for marker, value in replacements.items():
-        # Escape inserted values so user input cannot break the SVG/XML markup.
-        svg = svg.replace(marker, escape(value, {'"': "&quot;", "'": "&apos;"}))
+        # Escape inserted values so user input cannot break SVG/XML markup.
+        svg = svg.replace(
+            marker,
+            escape(value, {'"': "&quot;", "'": "&apos;"}),
+        )
 
     pdf_bytes = cairosvg.svg2pdf(
         bytestring=svg.encode("utf-8"),
@@ -87,7 +102,7 @@ def render_pdf(template_path: Path, output_path: Path,
 
     output_path.write_bytes(pdf_bytes)
 
-    # These PDFs contain wallet recovery material; restrict local permissions.
+    # Wallet backup PDFs contain highly sensitive recovery information.
     try:
         output_path.chmod(0o600)
     except OSError:
@@ -99,7 +114,6 @@ def main(note: str, use_passphrase: bool) -> None:
     if not note:
         raise ValueError("The note cannot be empty.")
 
-    # Required by eth-account for mnemonic-based account generation.
     Account.enable_unaudited_hdwallet_features()
 
     passphrase = generate_security_suffix() if use_passphrase else ""
@@ -109,10 +123,14 @@ def main(note: str, use_passphrase: bool) -> None:
         num_words=24,
     )
 
+    # Keep the private key in memory and include it in the generated backup.
+    private_key = account.key.hex()
+
     qr_base64 = text_to_qr_base64(mnemonic)
     replacements = build_replacements(
         note=note,
         address=account.address,
+        private_key=private_key,
         mnemonic=mnemonic,
         qr_base64=qr_base64,
         passphrase=passphrase,
@@ -124,23 +142,31 @@ def main(note: str, use_passphrase: bool) -> None:
     full_backup = OUTPUT_DIR / f"{filename}.pdf"
     render_pdf(TEMPLATE_PATH, full_backup, replacements)
 
-    # This second PDF deliberately omits the BIP39 passphrase.
-    # If a passphrase was used, this is NOT sufficient to restore the same wallet.
+    # This backup omits the BIP39 passphrase and cannot restore the same
+    # wallet when a non-empty passphrase was used.
     mnemonic_only_backup = OUTPUT_DIR / f"{filename}_mnemonic_only.pdf"
-    mnemonic_only_replacements = {**replacements, "#PASSWORD#": ""}
+    mnemonic_only_replacements = {
+        **replacements,
+        "#PASSWORD#": "",
+    }
     render_pdf(TEMPLATE_PATH, mnemonic_only_backup, mnemonic_only_replacements)
 
     print(f"Wallet address: {account.address}")
+    print(f"Private key: {private_key}")
     print(f"Full backup PDF: {full_backup}")
     print(f"Mnemonic-only PDF: {mnemonic_only_backup}")
 
-    # Do not print the private key or mnemonic to the terminal.
-    # The full backup contains the recovery material. Store it offline securely.
     if use_passphrase:
         print(
             "IMPORTANT: The mnemonic-only PDF cannot restore this same wallet "
             "without the BIP39 passphrase."
         )
+
+    print(
+        "SECURITY WARNING: The private key and recovery phrase grant full "
+        "control of the wallet. Do not share them or leave them in terminal "
+        "history, logs, screenshots, cloud storage, or unencrypted backups."
+    )
 
 
 if __name__ == "__main__":
